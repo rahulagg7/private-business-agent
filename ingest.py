@@ -6,6 +6,8 @@ Index a folder of .txt/.md/.pdf files into a local Chroma collection.
 import argparse
 import os
 import hashlib
+
+import compat  # noqa: F401  (must come before chromadb)
 import chromadb
 from chromadb.utils import embedding_functions
 from pypdf import PdfReader
@@ -41,9 +43,7 @@ def main():
     parser.add_argument("--db-path", default="./chroma_db", help="chroma db path")
     args = parser.parse_args()
 
-    embed_fn = embedding_functions.SentenceTransformerEmbeddingFunction(
-        model_name="all-MiniLM-L6-v2"
-    )
+    embed_fn = embedding_functions.DefaultEmbeddingFunction()  # all-MiniLM-L6-v2 via onnxruntime
     client = chromadb.PersistentClient(path=args.db_path)
     collection = client.get_or_create_collection(name=args.collection, embedding_function=embed_fn)
 
