@@ -1,15 +1,24 @@
 """
-Web UI + /ask endpoint.
+Web UI + /ask and /invoices endpoints.
 
     uvicorn app:app --reload
 """
+import threading
+
 from fastapi import FastAPI
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 import agent
+import extract
 
 app = FastAPI(title="Private Business Agent")
+
+
+@app.on_event("startup")
+def warm_up():
+    # background thread so the server is usable while the model loads
+    threading.Thread(target=agent.warm_up, daemon=True).start()
 
 
 class Query(BaseModel):
@@ -20,6 +29,17 @@ class Query(BaseModel):
 def ask(query: Query):
     result = agent.answer(query.question)
     return JSONResponse(result)
+
+
+@app.post("/ask/stream")
+def ask_stream(query: Query):
+    # first line is the routing plan as json, the rest is the answer text as it's generated
+    return StreamingResponse(agent.answer_stream(query.question), media_type="text/plain")
+
+
+@app.get("/invoices")
+def invoices():
+    return JSONResponse(extract.extract_folder("./sample_data"))
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -50,6 +70,7 @@ def home():
 <form id="f">
   <input id="q" placeholder="Ask about invoices, emails, or contracts..." autofocus />
   <button type="submit">Ask</button>
+  <button type="button" id="inv">Extract invoices</button>
 </form>
 <script>
 const log = document.getElementById('log');
@@ -59,6 +80,7 @@ function addLine(cls, text) {
   div.className = cls;
   div.textContent = text;
   log.appendChild(div);
+  return div;
 }
 document.getElementById('f').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -67,14 +89,45 @@ document.getElementById('f').addEventListener('submit', async (e) => {
   if (!question) return;
   addLine('q', `You: ${question}`);
   input.value = '';
-  const resp = await fetch('/ask', {
+  const resp = await fetch('/ask/stream', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({question})
   });
-  const data = await resp.json();
-  addLine('plan', `routed to: ${JSON.stringify(data.plan)}`);
-  addLine('a', data.answer);
+  const planLine = addLine('plan', 'searching...');
+  const ans = addLine('a', '');
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '', gotPlan = false;
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, {stream: true});
+    if (!gotPlan) {
+      const nl = buf.indexOf('\\n');
+      if (nl < 0) continue;
+      planLine.textContent = `routed to: ${JSON.stringify(JSON.parse(buf.slice(0, nl)).plan)}`;
+      ans.textContent = 'thinking...';
+      buf = buf.slice(nl + 1);
+      gotPlan = true;
+    }
+    if (buf) ans.textContent = buf;
+    log.scrollTop = log.scrollHeight;
+  }
+});
+document.getElementById('inv').addEventListener('click', async () => {
+  addLine('q', 'Extract invoices');
+  const invs = await (await fetch('/invoices')).json();
+  if (!invs.length) addLine('a', 'No invoices found.');
+  for (const inv of invs) {
+    const items = inv.line_items.map(i => `  - ${i.description} x${i.quantity}: ${Number(i.amount || 0).toFixed(2)}`).join('\\n');
+    addLine('a',
+      `#${inv.invoice_number}  ${inv.vendor} -> ${inv.client}  (${inv.source}, via ${inv.method})\\n` +
+      `date ${inv.invoice_date}, due ${inv.due_date}, ${inv.terms}, status ${inv.status}\\n` +
+      `${items}\\n` +
+      `subtotal ${inv.subtotal}, tax ${inv.tax} (${inv.tax_rate}%), total ${inv.total}\\n` +
+      (inv.issues.length ? `CHECK FAILED: ${inv.issues.join('; ')}` : 'checks passed: line items, tax, total, due date'));
+  }
   log.scrollTop = log.scrollHeight;
 });
 </script>
