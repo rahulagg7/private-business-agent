@@ -161,14 +161,11 @@ def gather_context(question: str):
         context_parts.append(f"[QuickBooks: Cash position]\n{json.dumps(cash)}")
 
     if plan.get("use_email"):
-        seen = set()
-        for kw in ["invoice", "reminder", "payment"]:
-            for email in tools.search_emails(kw):
-                key = (email["from"], email["date"], email["subject"])
-                if key in seen:
-                    continue
-                seen.add(key)
-                context_parts.append(f"[Email from {email['from']} on {email['date']}]\n{email['subject']}: {email['snippet']}")
+        emails = tools.search_emails(question)
+        for email in emails:
+            context_parts.append(f"[Email from {email['from']} on {email['date']}]\n{email['subject']}: {email['snippet']}")
+        if not emails:
+            context_parts.append("[Email]\nNo matching emails found.")
 
     context = "\n\n".join(context_parts) if context_parts else "No matching context found."
     prompt = ANSWER_PROMPT.format(context=context, question=question, today=date.today().isoformat())

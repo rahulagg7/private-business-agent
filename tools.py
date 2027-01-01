@@ -5,7 +5,9 @@ Both are mocked for now. The mock data uses the same field names as the real
 APIs (QBO Bill/Invoice objects, Gmail message fields) so agent.py won't need changes
 when these are replaced with real calls.
 """
+import re
 from datetime import date
+
 _MOCK_INVOICES = [
     {
         "Id": "1042",
@@ -65,9 +67,30 @@ _MOCK_EMAILS = [
 ]
 
 
-def search_emails(keyword: str):
-    keyword_lower = keyword.lower()
-    return [
-        e for e in _MOCK_EMAILS
-        if keyword_lower in e["subject"].lower() or keyword_lower in e["snippet"].lower()
-    ]
+# question words that say nothing about which email is wanted
+_STOPWORDS = set("""
+a about all an and any anyone are as at be been by can could did do does email emails for from
+get got had has have he her him how i in inbox is it its last latest mail me message messages my
+of on or our recent recently said say says send sent she show tell that the their them there they
+this to us was we were what when where which who why will with wrote you your
+""".split())
+# too common in business mail to identify an email when a better word matches
+_GENERIC = {"invoice", "payment", "reminder"}
+
+
+def search_emails(question: str, limit: int = 5):
+    """Emails matching the words in the question, best match first."""
+    words = {w for w in re.findall(r"\w+", question.lower()) if w not in _STOPWORDS and len(w) > 1}
+    terms = {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words}
+    newest_first = sorted(_MOCK_EMAILS, key=lambda e: e["date"], reverse=True)
+    if not terms:
+        return newest_first[:limit]  # e.g. "show me my latest emails"
+
+    def score(email, wanted):
+        text = f"{email['from']} {email['subject']} {email['snippet']}".lower()
+        return sum(bool(re.search(rf"\b{re.escape(t)}", text)) for t in wanted)
+
+    matches = [e for e in newest_first if score(e, terms - _GENERIC)]
+    if not matches:
+        matches = [e for e in newest_first if score(e, terms)]
+    return sorted(matches, key=lambda e: score(e, terms), reverse=True)[:limit]

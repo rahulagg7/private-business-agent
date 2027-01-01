@@ -9,6 +9,7 @@ for JSON instead. Either way the amounts are re-checked in code.
 """
 import argparse
 import json
+import math
 import os
 import re
 from datetime import date, timedelta
@@ -77,6 +78,49 @@ def parse_rules(text: str) -> dict:
     return inv
 
 
+def _to_number(value):
+    """Number from an LLM value like 4788, "4,788.00" or "$4,788.00". None if unclear."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return round(float(value), 2) if math.isfinite(value) else None
+    if not isinstance(value, str):
+        return None
+    found = re.findall(r"\d[\d.,]*", value)
+    if len(found) != 1:
+        return None
+    digits = found[0].rstrip(".,")
+    # anything else (e.g. 1.234,56) is ambiguous, so leave it missing and let check() flag it
+    if not re.fullmatch(r"(\d+|\d{1,3}(,\d{3})+)(\.\d+)?", digits):
+        return None
+    prefix = value[:value.index(found[0])]
+    sign = -1 if "-" in prefix or "(" in prefix else 1
+    return sign * _money(digits)
+
+
+def _to_text(value):
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return None
+    value = str(value).strip()
+    return None if value.lower() in ("", "null", "none", "n/a") else value
+
+
+def _normalize(data: dict) -> dict:
+    """The LLM doesn't always stick to the requested types, so coerce them here."""
+    inv = {k: _to_text(data.get(k)) for k in FIELDS}
+    for key in ("subtotal", "tax_rate", "tax", "total"):
+        inv[key] = _to_number(data.get(key))
+    items = data.get("line_items")
+    inv["line_items"] = [
+        {
+            "description": _to_text(i.get("description")),
+            "quantity": _to_number(i.get("quantity")),
+            "amount": _to_number(i.get("amount")),
+        }
+        for i in (items if isinstance(items, list) else [])
+        if isinstance(i, dict)
+    ]
+    return inv
+
+
 def parse_llm(text: str):
     from agent import call_ollama  # only needed for the llm fallback
 
@@ -87,9 +131,7 @@ def parse_llm(text: str):
         data = json.loads(raw)
     except json.JSONDecodeError:
         return None
-    inv = {k: data.get(k) for k in FIELDS}
-    inv["line_items"] = inv["line_items"] or []
-    return inv
+    return _normalize(data) if isinstance(data, dict) else None
 
 
 def check(inv: dict) -> list:
