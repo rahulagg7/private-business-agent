@@ -43,8 +43,12 @@ In the web UI, click "Extract invoices", or call `GET /invoices`.
 - `tools.py` - QuickBooks and email connectors (mocked for now)
 - `app.py` - FastAPI server + simple web UI
 - `sample_data/` - test invoices, email, contract
+- `tests/` - unit tests (no Ollama or vector DB needed)
 
 ## Setup
+
+Use Python 3.14. On 3.15 the install fails for now because `onnxruntime`
+(used for embeddings) has no 3.15 build yet.
 
 ```bash
 pip install -r requirements.txt
@@ -64,6 +68,12 @@ with more memory (e.g. a Mac Studio) a bigger model gives better answers:
 ```bash
 ollama pull llama3.1
 $env:OLLAMA_MODEL="llama3.1"   # PowerShell (bash: export OLLAMA_MODEL=llama3.1)
+```
+
+Run the tests:
+
+```bash
+python -m unittest discover tests
 ```
 
 Example questions:
